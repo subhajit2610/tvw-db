@@ -39,4 +39,16 @@ public class VolatileStore {
     public boolean delete(String key){
         return store.remove(key) != null;
     }
+
+    public void putInternal(String key, Object value, Long ttlSeconds) {
+
+        store.put(key, value);
+
+        if (ttlSeconds != null) {
+            ttlManager.setExpire(key, ttlSeconds);
+        } else {
+            ttlManager.remove(key);
+        }
+    }
+
 }

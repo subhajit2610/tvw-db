@@ -1,31 +1,64 @@
 package com.tvw.tvwcore.engine;
 
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class TVWengine {
-    private final ConcurrentHashMap<String, DataCell> store = new ConcurrentHashMap<>();
+    // private final ConcurrentHashMap<String, DataCell> store = new ConcurrentHashMap<>();
+    private final Map<String, DataCell> store =
+            Collections.synchronizedMap(
+                    new LinkedHashMap<>(16, 0.75f, true)
+            );
     private long cleanerCursor = 0;
     private static final int SCAN_LIMIT = 50;
+    private static final long MAX_MEMORY = 64L * 1024L * 1024L; // 64 MB
+    private long usedMemory = 0;
 
-    public void set(String key, String value, long ttlSecconds) {
+    public synchronized void set(String key, String value, long ttlSecconds) {
+        long size = key.length() + value.length();
+        while (usedMemory + size > MAX_MEMORY) {
+            evictLRU();
+        }
         long exp = 0;
         if (ttlSecconds > 0) {
             exp = System.currentTimeMillis()+ (ttlSecconds * 1000);
         }
+        DataCell old = store.get(key);
+        if (old!=null){
+            long oldSize = key.length() + old.value.length();
+            usedMemory -= oldSize;
+        }
         store.put(key, new DataCell(value, exp));
+        usedMemory += size;
 
     }
 
-    public String get(String key) {
+    private synchronized void evictLRU() {
+        Iterator<Map.Entry<String, DataCell>> it = store.entrySet().iterator();
+        if (it.hasNext()) {
+            Map.Entry<String, DataCell> eldest = it.next();
+            long sz = eldest.getKey().length() + eldest.getValue().value.length();
+            it.remove();
+            usedMemory -= sz;
+            System.out.println("Evicted LRU -> " + eldest.getKey() );
+        }
+    }
+
+    public synchronized String get(String key) {
+
         DataCell cell = store.get(key);
         if (cell == null) return null;
 
-        if (cell.isExpired()) {
-            store.remove(key);
+        // ✅ TTL enforcement (must)
+        if (cell.expireAt > 0 && cell.expireAt < System.currentTimeMillis()) {
+            store.remove(key);   // delete expired key from RAM
             return null;
         }
+
         return cell.value;
     }
+
+
 
     public void startCleaner() {
 
@@ -47,8 +80,12 @@ public class TVWengine {
                         String key = (String) keys[idx];
 
                         DataCell cell = store.get(key);
-                        if (cell != null && cell.isExpired())
-                            store.remove(key);
+                        if (cell != null && cell.isExpired()){
+                            DataCell old = store.remove(key);
+                            if(old!=null){
+                                usedMemory -= key.length() + old.value.length();
+                            }
+                        }
 
                         cleanerCursor++;
                         scanned++;
@@ -65,30 +102,69 @@ public class TVWengine {
 
 
     public String process(String cmd) {
-
-        String[] p = cmd.trim().split("\\s+");
-
-        // 🔐 Guard — prevents crashes on bad input
-        if (p.length < 2) {
-            return "INVALID COMMAND";
-        }
+        String[] p = cmd.split(" ");
 
         if (p[0].equalsIgnoreCase("SET")) {
-            int ttl = (p.length >= 5 && p[3].equalsIgnoreCase("EX")) ? Integer.parseInt(p[4]) : 0;
+
+            long ttl = 0;
+
+            if (p.length >= 5 && p[3].equalsIgnoreCase("EX")) {
+                ttl = Long.parseLong(p[4]);
+            } else if (p.length >= 4) {
+                ttl = Long.parseLong(p[3]);
+            }
+
             set(p[1], p[2], ttl);
             return "OK";
         }
+
+
+
 
         if (p[0].equalsIgnoreCase("GET")) {
             String v = get(p[1]);
             return v == null ? "null" : v;
         }
 
+        if (p[0].equalsIgnoreCase("DEL")) {
+            boolean ok = delete(p[1]);
+            return ok ? "1" : "0";
+        }
+
         return "UNKNOWN COMMAND";
     }
 
-    public boolean delete(String key) {
-        return store.remove(key) != null;
+
+    public synchronized boolean delete(String key) {
+        DataCell old = store.remove(key);
+        if (old != null){
+            long sz = key.length() + old.value.length();
+            usedMemory -= sz;
+            return true;
+        }
+        return false;
+    }
+
+    public Map<String, DataCell> getStore() {
+        return store;
+    }
+
+    public synchronized void setInternal(String key, String value, long ttlSeconds) {
+        long exp = 0;
+        if (ttlSeconds > 0) {
+            exp = System.currentTimeMillis() + (ttlSeconds * 1000);
+        }
+        store.put(key, new DataCell(value, exp));
+    }
+
+    public Set<String> keys() {
+        return store.keySet();
+    }
+
+    public boolean isExpired(String key) {
+        DataCell cell = store.get(key);
+        if (cell == null) return false;
+        return cell.expireAt > 0 && cell.expireAt < System.currentTimeMillis();
     }
 
 
