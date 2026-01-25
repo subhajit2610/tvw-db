@@ -1,5 +1,7 @@
 package com.tvw.tvwcore.engine;
 
+import com.tvw.tvwcore.persistence.SnapshotManager;
+
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -13,6 +15,11 @@ public class TVWengine {
     private static final int SCAN_LIMIT = 50;
     private static final long MAX_MEMORY = 64L * 1024L * 1024L; // 64 MB
     private long usedMemory = 0;
+
+    public DataCell getDataCell(String key) {
+        return store.get(key);
+    }
+
 
     public synchronized void set(String key, String value, long ttlSecconds) {
         long size = key.length() + value.length();
@@ -57,8 +64,6 @@ public class TVWengine {
 
         return cell.value;
     }
-
-
 
     public void startCleaner() {
 
@@ -105,7 +110,6 @@ public class TVWengine {
         String[] p = cmd.split(" ");
 
         if (p[0].equalsIgnoreCase("SET")) {
-
             long ttl = 0;
 
             if (p.length >= 5 && p[3].equalsIgnoreCase("EX")) {
@@ -115,10 +119,9 @@ public class TVWengine {
             }
 
             set(p[1], p[2], ttl);
+            SnapshotManager.saveSnapshot(this);
             return "OK";
         }
-
-
 
 
         if (p[0].equalsIgnoreCase("GET")) {
@@ -128,8 +131,15 @@ public class TVWengine {
 
         if (p[0].equalsIgnoreCase("DEL")) {
             boolean ok = delete(p[1]);
+            SnapshotManager.saveSnapshot(this);
             return ok ? "1" : "0";
         }
+
+        if (p[0].equalsIgnoreCase("SNAP")) {
+            SnapshotManager.saveSnapshot(this);
+            return "SNAPSHOT_SAVED";
+        }
+
 
         return "UNKNOWN COMMAND";
     }
@@ -165,6 +175,10 @@ public class TVWengine {
         DataCell cell = store.get(key);
         if (cell == null) return false;
         return cell.expireAt > 0 && cell.expireAt < System.currentTimeMillis();
+    }
+
+    public void putFromSnapshot(String key, String value, long expireAt) {
+        store.put(key, new DataCell(value, expireAt));
     }
 
 

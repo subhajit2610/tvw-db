@@ -4,9 +4,10 @@ import com.tvw.tvwcore.engine.TTLReaper;
 import com.tvw.tvwcore.engine.TVWengine;
 import com.tvw.tvwcore.persistence.AOFLogger;
 import org.springframework.stereotype.Service;
+import com.tvw.tvwcore.persistence.SnapshotManager;
 
 import java.io.File;
-import java.util.Set;
+
 
 
 @Service
@@ -27,6 +28,7 @@ public class VolatileStoreService {
 
             logger = new AOFLogger(wal.getAbsolutePath());
             logger.replay(engine);
+            SnapshotManager.loadSnapshot(engine);
 
             Thread t = new Thread(new TTLReaper(engine));
             t.setDaemon(true);

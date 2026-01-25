@@ -14,15 +14,19 @@ public class TTLReaper implements Runnable {
     public void run() {
         while (true) {
             try {
-                for (String key : engine.keys()) {
+
+                for (String key : new java.util.ArrayList<>(engine.keys())) {
                     if (engine.isExpired(key)) {
                         engine.delete(key);
                     }
                 }
+
                 Thread.sleep(1000);
+
             } catch (Exception e) {
                 e.printStackTrace();
             }
         }
     }
+
 }

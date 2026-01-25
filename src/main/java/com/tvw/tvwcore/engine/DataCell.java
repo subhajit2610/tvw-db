@@ -1,15 +1,15 @@
 package com.tvw.tvwcore.engine;
 
-final class DataCell {
-    String value;
-    long expireAt;   // 0 = never expire
+public final class DataCell {
+    public String value;
+    public long expireAt;
 
-    DataCell(String v, long exp) {
+    public DataCell(String v, long exp) {
         value = v;
         expireAt = exp;
     }
 
-    boolean isExpired() {
+    public boolean isExpired() {
         return expireAt != 0 && System.currentTimeMillis() > expireAt;
     }
 }
