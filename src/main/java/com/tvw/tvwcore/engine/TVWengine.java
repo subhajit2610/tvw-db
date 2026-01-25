@@ -1,5 +1,6 @@
 package com.tvw.tvwcore.engine;
 
+import com.tvw.tvwcore.persistence.AOFLogger;
 import com.tvw.tvwcore.persistence.SnapshotManager;
 
 import java.util.*;
@@ -137,8 +138,10 @@ public class TVWengine {
 
         if (p[0].equalsIgnoreCase("SNAP")) {
             SnapshotManager.saveSnapshot(this);
+            AOFLogger.truncate();
             return "SNAPSHOT_SAVED";
         }
+
 
 
         return "UNKNOWN COMMAND";
@@ -179,6 +182,10 @@ public class TVWengine {
 
     public void putFromSnapshot(String key, String value, long expireAt) {
         store.put(key, new DataCell(value, expireAt));
+    }
+
+    public void putFromWAL(String key, String value, long expireAt) {
+        putFromSnapshot(key, value, expireAt);
     }
 
 
