@@ -3,67 +3,113 @@ package com.tvw.tvwcore.persistence;
 import com.tvw.tvwcore.engine.DataCell;
 import com.tvw.tvwcore.engine.TVWengine;
 
-import java.io.*;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileReader;
+import java.io.FileWriter;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 
 public class SnapshotManager {
 
-    private static final String SNAPSHOT_PATH = "tvw-snapshot/snapshot.db";
-    private static final String WAL_PATH = "tvw-data/wal.log";
-
+    private static final String SNAPSHOT_DIR = "tvw-snapshot";
+    private static final String SNAPSHOT_PATH = SNAPSHOT_DIR + "/snapshot.db";
+    private static final String TMP_PATH = SNAPSHOT_DIR + "/snapshot.tmp";
 
     public static void saveSnapshot(TVWengine engine) {
-
         try {
-            new File("tvw-snapshot").mkdirs(); // create folder if not exists
-            File walFile = new File(WAL_PATH);
+            // ✅ ensure folder exists
+            new File(SNAPSHOT_DIR).mkdirs();
+
+            File tmp = new File(TMP_PATH);
+            File main = new File(SNAPSHOT_PATH);
+
+            // ✅ WAL offset = current wal size
+            File walFile = new File("tvw-data/wal.log");
             long walOffset = walFile.exists() ? walFile.length() : 0L;
 
-            File file = new File(SNAPSHOT_PATH);
-            if (!file.exists()) file.createNewFile(); // ✅ create file
+            // ✅ Step 1: safely copy keys first (avoid ConcurrentModificationException)
+            ArrayList<String> keysCopy;
+            synchronized (engine.getStore()) {
+                keysCopy = new ArrayList<>(engine.keys());
+            }
 
-            try (BufferedWriter bw = new BufferedWriter(new FileWriter(file))) {
-
+            // ✅ Step 2: write snapshot to TEMP file first
+            try (BufferedWriter bw = new BufferedWriter(new FileWriter(tmp))) {
                 bw.write("#WAL_OFFSET=" + walOffset);
                 bw.newLine();
 
-                for (String key : new ArrayList<>(engine.keys())) { // ✅ safe copy
-                    DataCell cell = engine.getDataCell(key);
+                for (String key : keysCopy) {
+                    DataCell cell;
+                    synchronized (engine.getStore()) {
+                        cell = engine.getDataCell(key);
+                    }
                     if (cell == null) continue;
 
                     bw.write(key + "=" + cell.value + "=" + cell.expireAt);
                     bw.newLine();
                 }
+
+                bw.flush();
             }
 
+            // ✅ Step 3: atomic move temp -> snapshot.db (best)
+            Files.move(
+                    tmp.toPath(),
+                    main.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+            );
+
+            System.out.println("✅ Snapshot saved successfully: " + main.getAbsolutePath());
+
         } catch (Exception e) {
+            System.out.println("❌ Snapshot save failed!");
             e.printStackTrace();
         }
     }
 
-
+    // ✅ loads snapshot into engine + returns WAL offset
     public static long loadSnapshot(TVWengine engine) {
-        long walOffset = 0L;
-        File f = new File(SNAPSHOT_PATH);
-        if (!f.exists()) return 0L;
-        try (BufferedReader br = new BufferedReader(new FileReader(SNAPSHOT_PATH))) {
+        File main = new File(SNAPSHOT_PATH);
+        if (!main.exists()) {
+            return 0L;
+        }
+
+        long offset = 0L;
+
+        try (BufferedReader br = new BufferedReader(new FileReader(main))) {
             String line;
+
             while ((line = br.readLine()) != null) {
+                line = line.trim();
+                if (line.isEmpty()) continue;
+
+                // ✅ WAL offset line
                 if (line.startsWith("#WAL_OFFSET=")) {
-                    walOffset = Long.parseLong(line.substring("#WAL_OFFSET=".length()));
+                    String off = line.replace("#WAL_OFFSET=", "").trim();
+                    offset = Long.parseLong(off);
                     continue;
                 }
+
+                // ✅ key=value=expireAt
                 String[] parts = line.split("=", 3);
+                if (parts.length < 3) continue;
+
                 String key = parts[0];
                 String value = parts[1];
                 long expireAt = Long.parseLong(parts[2]);
 
                 engine.putFromSnapshot(key, value, expireAt);
             }
+
         } catch (Exception e) {
+            System.out.println("❌ Snapshot load failed!");
             e.printStackTrace();
             return 0L;
         }
-        return walOffset;
+
+        return offset;
     }
 }

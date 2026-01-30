@@ -17,7 +17,7 @@ public class TTLReaper implements Runnable {
 
                 for (String key : new java.util.ArrayList<>(engine.keys())) {
                     if (engine.isExpired(key)) {
-                        engine.delete(key);
+                        engine.deleteFromWAL(key);   // delete from memory ONLY, no WAL log
                     }
                 }
 

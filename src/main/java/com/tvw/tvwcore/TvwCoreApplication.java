@@ -28,7 +28,7 @@ public class TvwCoreApplication {
 		return args -> {
 
 			long offset = SnapshotManager.loadSnapshot(engine);
-			AOFLogger.replayFromOffset(offset, service);
+			AOFLogger.replayFromOffset(offset, engine);
 
 			service.startCleanup();
 		};

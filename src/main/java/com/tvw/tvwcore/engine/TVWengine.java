@@ -7,7 +7,6 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class TVWengine {
-    // private final ConcurrentHashMap<String, DataCell> store = new ConcurrentHashMap<>();
     private final Map<String, DataCell> store =
             Collections.synchronizedMap(
                     new LinkedHashMap<>(16, 0.75f, true)
@@ -120,10 +119,9 @@ public class TVWengine {
             }
 
             set(p[1], p[2], ttl);
-            SnapshotManager.saveSnapshot(this);
+
             return "OK";
         }
-
 
         if (p[0].equalsIgnoreCase("GET")) {
             String v = get(p[1]);
@@ -132,31 +130,36 @@ public class TVWengine {
 
         if (p[0].equalsIgnoreCase("DEL")) {
             boolean ok = delete(p[1]);
-            SnapshotManager.saveSnapshot(this);
+
             return ok ? "1" : "0";
         }
+
 
         if (p[0].equalsIgnoreCase("SNAP")) {
             SnapshotManager.saveSnapshot(this);
             AOFLogger.truncate();
             return "SNAPSHOT_SAVED";
         }
-
-
-
         return "UNKNOWN COMMAND";
     }
 
-
     public synchronized boolean delete(String key) {
         DataCell old = store.remove(key);
-        if (old != null){
+
+        if (old != null) {
             long sz = key.length() + old.value.length();
             usedMemory -= sz;
             return true;
         }
+
         return false;
     }
+
+    public synchronized boolean deleteFromWAL(String key) {
+        DataCell old = store.remove(key);
+        return old != null;
+    }
+
 
     public Map<String, DataCell> getStore() {
         return store;
@@ -187,6 +190,5 @@ public class TVWengine {
     public void putFromWAL(String key, String value, long expireAt) {
         putFromSnapshot(key, value, expireAt);
     }
-
 
 }

@@ -28,27 +28,12 @@ public class AOFLogger {
         } catch (Exception e) {
             e.printStackTrace();
         }
-        System.out.println("WAL FILE => " + new File("tvw-data/wal.log").getAbsolutePath());
+        // System.out.println("WAL FILE => " + new File("tvw-data/wal.log").getAbsolutePath());
 
     }
 
-    // ✅ Old full replay (optional)
-    public void replay(TVWengine engine) {
-        File wal = new File(WAL_PATH);
-        if (!wal.exists()) return;
-
-        try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(wal))) {
-            String line;
-            while ((line = br.readLine()) != null) {
-                engine.process(line);
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-    }
-
-    // ✅ Day 13: Replay WAL only AFTER snapshot offset
-    public static void replayFromOffset(long offset, VolatileStoreService service) {
+    // Replay WAL only AFTER snapshot offset
+    public static void replayFromOffset(long offset, TVWengine engine) {
 
         File walFile = new File(WAL_PATH);
         if (!walFile.exists()) return;
@@ -62,14 +47,21 @@ public class AOFLogger {
                 line = line.trim();
                 if (line.isEmpty()) continue;
 
-                // ✅ Run the same command format stored in WAL
-                service.execute(line);
+                // don't replay SNAP from WAL
+                if (line.equalsIgnoreCase("SNAP")) continue;
+
+                try {
+                    engine.process(line); // ✅ apply directly (no WAL re-write)
+                } catch (Exception e) {
+                    System.out.println("Skipping bad WAL line: " + line);
+                }
             }
 
         } catch (Exception e) {
             e.printStackTrace();
         }
     }
+
     public static void truncate() {
         try {
             new File("tvw-data").mkdirs();
