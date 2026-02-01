@@ -70,7 +70,24 @@ public class TVWengine {
     }
 
     public String process(String cmd) {
-        String[] p = cmd.split(" ");
+        String[] p = cmd.trim().split("\\s+");
+
+        if (p[0].equalsIgnoreCase("HELP")) {
+            return """
+        COMMANDS:
+        PING
+        SET key value
+        SET key value EX ttl
+        GET key
+        DEL key
+        SNAP
+        DBSIZE
+        KEYS [*|prefix*|exact]
+        SCAN cursor [MATCH prefix*]
+        STATS
+        INFO
+        """;
+        }
 
         if (p[0].equalsIgnoreCase("DBSIZE")) {
             return String.valueOf(store.size());
@@ -249,12 +266,22 @@ public class TVWengine {
     }
 
     public synchronized void setInternal(String key, String value, long ttlSeconds) {
+
         long exp = 0;
         if (ttlSeconds > 0) {
             exp = System.currentTimeMillis() + (ttlSeconds * 1000);
         }
+
+        // ✅ update usedMemory correctly (same logic as set)
+        DataCell old = store.get(key);
+        if (old != null) {
+            usedMemory -= key.length() + old.value.length();
+        }
+
         store.put(key, new DataCell(value, exp));
+        usedMemory += key.length() + value.length();
     }
+
 
     public Set<String> keys() {
         return store.keySet();
@@ -266,12 +293,19 @@ public class TVWengine {
         return cell.expireAt > 0 && cell.expireAt < System.currentTimeMillis();
     }
 
-    public void putFromSnapshot(String key, String value, long expireAt) {
+    public synchronized void putFromSnapshot(String key, String value, long expireAt) {
+        DataCell old = store.get(key);
+        if (old != null) {
+            usedMemory -= key.length() + old.value.length();
+        }
+
         store.put(key, new DataCell(value, expireAt));
+        usedMemory += key.length() + value.length();
     }
 
     public void putFromWAL(String key, String value, long expireAt) {
         putFromSnapshot(key, value, expireAt);
     }
+
 
 }

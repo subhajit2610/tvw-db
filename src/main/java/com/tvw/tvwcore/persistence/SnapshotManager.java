@@ -19,7 +19,7 @@ public class SnapshotManager {
     private static final String TMP_PATH = SNAPSHOT_DIR + "/snapshot.tmp";
     private static final Object SNAP_LOCK = new Object();
 
-    public static void saveSnapshot(TVWengine engine) {
+    public static boolean saveSnapshot(TVWengine engine) {
         synchronized (SNAP_LOCK) {
             try {
                 // ✅ ensure folder exists
@@ -65,9 +65,11 @@ public class SnapshotManager {
                 );
                 Files.deleteIfExists(tmp.toPath());
                 System.out.println("✅ Snapshot saved successfully: " + main.getAbsolutePath());
+                return true;
             } catch (Exception e) {
                 System.out.println("❌ Snapshot save failed!");
                 e.printStackTrace();
+                return false;
             }
         }
     }

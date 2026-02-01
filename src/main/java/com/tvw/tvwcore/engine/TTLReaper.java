@@ -1,7 +1,5 @@
 package com.tvw.tvwcore.engine;
 
-import com.tvw.tvwcore.engine.TVWengine;
-
 public class TTLReaper implements Runnable {
 
     private final TVWengine engine;

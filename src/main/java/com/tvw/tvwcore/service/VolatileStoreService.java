@@ -14,46 +14,85 @@ public class VolatileStoreService {
     private final TVWengine engine = new TVWengine();
     private final AOFLogger logger;
 
-    // ✅ IMPORTANT: when replay is happening, WAL should NOT be written again
+    // uptime
+    private final long startTimeMs = System.currentTimeMillis();
+
+    // when replay is happening, WAL should NOT be written again
     private boolean replayMode = false;
+
+    // prevent manual SNAP + auto SNAP conflict
+    private final Object SNAP_LOCK = new Object();
 
     public VolatileStoreService() {
         try {
-            // ✅ Create project-local folder
+            // ✅ ensure data folder exists
             File base = new File("tvw-data");
             base.mkdirs();
 
-            // ✅ Create WAL file if missing
+            // ✅ ensure wal file exists
             File wal = new File(base, "wal.log");
             if (!wal.exists()) wal.createNewFile();
 
-            // ✅ Init logger
+            // ✅ init logger
             logger = new AOFLogger();
 
             // ✅ boot order:
-            // 1) Snapshot restore
+            // 1) snapshot restore
             long offset = SnapshotManager.loadSnapshot(engine);
 
-            // 2) WAL replay from snapshot offset (CORE replay: no logging)
+            // 2) wal replay from snapshot offset
             setReplayMode(true);
             AOFLogger.replayFromOffset(offset, engine);
             setReplayMode(false);
 
-            // ✅ Start TTL reaper thread
-            Thread t = new Thread(new TTLReaper(engine));
-            t.setDaemon(true);
-            t.start();
+            // ✅ TTL reaper
+            Thread ttlThread = new Thread(new TTLReaper(engine));
+            ttlThread.setDaemon(true);
+            ttlThread.start();
+
+            // ✅ autosnapshot thread
+            startAutoSnapshotThread();
 
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
     }
 
+    private void startAutoSnapshotThread() {
+        Thread snapThread = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(30000); // ✅ 30 sec
+
+                    // ✅ don't snapshot during replay
+                    if (replayMode) continue;
+
+                    synchronized (SNAP_LOCK) {
+                        boolean ok = SnapshotManager.saveSnapshot(engine);
+
+                        if (ok) {
+                            AOFLogger.truncate();
+                            System.out.println("✅ AutoSnapshot done (30s)");
+                        } else {
+                            System.out.println("❌ AutoSnapshot failed (WAL NOT truncated)");
+                        }
+                    }
+
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
+        });
+
+        snapThread.setDaemon(true);
+        snapThread.start();
+    }
+
     public void setReplayMode(boolean value) {
         this.replayMode = value;
     }
 
-    // ✅ PUT API (memory-only, no WAL here)
+    // ✅ PUT API (memory-only)
     public void put(String key, Object value, Long ttl) {
         engine.set(key, String.valueOf(value), ttl == null ? 0 : ttl);
     }
@@ -63,18 +102,14 @@ public class VolatileStoreService {
         return engine.get(key);
     }
 
-    // ✅ DELETE (memory-only, no WAL here)
+    // ✅ DELETE (memory-only)
     public boolean delete(String key) {
         return engine.delete(key);
     }
 
-    private boolean isWriteCommand(String up) {
-        return up.startsWith("SET ")
-                || up.startsWith("DEL ");
-    }
-    private boolean isReplayableCommand(String up) {
-        return up.startsWith("SET ")
-                || up.startsWith("DEL ");
+    // ✅ Only these should go to WAL
+    private boolean isWalWriteCommand(String up) {
+        return up.startsWith("SET ") || up.startsWith("DEL ");
     }
 
     // ✅ Run commands from browser: /store/cmd?q=...
@@ -82,30 +117,44 @@ public class VolatileStoreService {
 
         String up = q.trim().toUpperCase();
 
-        boolean isWrite =
-                up.startsWith("SET") ||
-                up.startsWith("DEL") ||
-                up.startsWith("SNAP");
+        // ✅ INFO handled in service layer (because it needs file sizes + uptime)
+        if (up.equals("INFO")) {
 
-        // ✅ 1) handle SNAP here (service layer persistence)
+            long uptimeSec = (System.currentTimeMillis() - startTimeMs) / 1000;
+
+            File walFile = new File("tvw-data/wal.log");
+            long walSize = walFile.exists() ? walFile.length() : 0;
+
+            File snapFile = new File("tvw-snapshot/snapshot.db");
+            boolean snapshotExists = snapFile.exists();
+
+            String engineInfo = engine.process("INFO");
+
+            return engineInfo
+                    + "\nuptimeSec=" + uptimeSec
+                    + "\nwalSizeBytes=" + walSize
+                    + "\nsnapshotExists=" + snapshotExists;
+        }
+
+        // ✅ manual SNAP handled in service layer
         if (up.equals("SNAP")) {
+            synchronized (SNAP_LOCK) {
+                boolean ok = SnapshotManager.saveSnapshot(engine);
 
-            if (!replayMode && isWriteCommand(up)) {
-                logger.append(q);
-            }
-            SnapshotManager.saveSnapshot(engine);
-            AOFLogger.truncate();
-
-            return "SNAPSHOT_SAVED";
-        }
-
-        // ✅ 2) normal WAL logging for SET / DEL (not GET)
-        if (!replayMode) {
-            if (isWrite) {
-                logger.append(q);
+                if (ok) {
+                    AOFLogger.truncate();
+                    return "SNAPSHOT_SAVED";
+                }
+                return "SNAPSHOT_FAILED";
             }
         }
-        // ✅ 3) apply to engine memory
+
+        // ✅ WAL logging only for SET / DEL
+        if (!replayMode && isWalWriteCommand(up)) {
+            logger.append(q);
+        }
+
+        // ✅ apply to engine memory
         return engine.process(q);
     }
 
