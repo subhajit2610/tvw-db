@@ -34,7 +34,7 @@ public class VolatileStoreService {
             // 1) Snapshot restore
             long offset = SnapshotManager.loadSnapshot(engine);
 
-            // 2) WAL replay from snapshot offset
+            // 2) WAL replay from snapshot offset (CORE replay: no logging)
             setReplayMode(true);
             AOFLogger.replayFromOffset(offset, engine);
             setReplayMode(false);
@@ -53,24 +53,9 @@ public class VolatileStoreService {
         this.replayMode = value;
     }
 
-    // ✅ PUT API
+    // ✅ PUT API (memory-only, no WAL here)
     public void put(String key, Object value, Long ttl) {
-        try {
-            String cmd = ttl == null
-                    ? "SET " + key + " " + value
-                    : "SET " + key + " " + value + " EX " + ttl;
-
-            // ✅ WAL first (write-ahead) ONLY if not replaying
-            if (!replayMode) {
-                logger.append(cmd);
-            }
-
-            // ✅ apply to memory
-            engine.set(key, String.valueOf(value), ttl == null ? 0 : ttl);
-
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+        engine.set(key, String.valueOf(value), ttl == null ? 0 : ttl);
     }
 
     // ✅ GET
@@ -78,19 +63,18 @@ public class VolatileStoreService {
         return engine.get(key);
     }
 
-    // ✅ DELETE
+    // ✅ DELETE (memory-only, no WAL here)
     public boolean delete(String key) {
-        try {
-            // ✅ WAL should NOT write during replay
-            if (!replayMode) {
-                logger.append("DEL " + key);
-            }
+        return engine.delete(key);
+    }
 
-            return engine.delete(key);
-
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+    private boolean isWriteCommand(String up) {
+        return up.startsWith("SET ")
+                || up.startsWith("DEL ");
+    }
+    private boolean isReplayableCommand(String up) {
+        return up.startsWith("SET ")
+                || up.startsWith("DEL ");
     }
 
     // ✅ Run commands from browser: /store/cmd?q=...
@@ -98,15 +82,33 @@ public class VolatileStoreService {
 
         String up = q.trim().toUpperCase();
 
-        // ✅ log every command to WAL (except GET) ONLY if not replaying
-        if (!replayMode && !up.startsWith("GET")) {
-            logger.append(q);
+        boolean isWrite =
+                up.startsWith("SET") ||
+                up.startsWith("DEL") ||
+                up.startsWith("SNAP");
+
+        // ✅ 1) handle SNAP here (service layer persistence)
+        if (up.equals("SNAP")) {
+
+            if (!replayMode && isWriteCommand(up)) {
+                logger.append(q);
+            }
+            SnapshotManager.saveSnapshot(engine);
+            AOFLogger.truncate();
+
+            return "SNAPSHOT_SAVED";
         }
 
+        // ✅ 2) normal WAL logging for SET / DEL (not GET)
+        if (!replayMode) {
+            if (isWrite) {
+                logger.append(q);
+            }
+        }
+        // ✅ 3) apply to engine memory
         return engine.process(q);
     }
 
-    // ✅ Called from app init (optional)
     public void startCleanup() {
         // TTLReaper already started in constructor
     }

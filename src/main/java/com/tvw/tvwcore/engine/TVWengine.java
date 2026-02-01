@@ -7,6 +7,10 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class TVWengine {
+    private long totalSets = 0;
+    private long totalGets = 0;
+    private long totalDels = 0;
+
     private final Map<String, DataCell> store =
             Collections.synchronizedMap(
                     new LinkedHashMap<>(16, 0.75f, true)
@@ -65,50 +69,120 @@ public class TVWengine {
         return cell.value;
     }
 
-    public void startCleaner() {
-
-        Thread cleanerThread = new Thread(() -> {
-            while (true) {
-                try {
-                    Object[] keys = store.keySet().toArray();
-                    int total = keys.length;
-
-                    if (total == 0) {
-                        Thread.sleep(2000);
-                        continue;
-                    }
-
-                    int scanned = 0;
-                    while (scanned < SCAN_LIMIT && total > 0) {
-
-                        int idx = (int)(cleanerCursor % total);
-                        String key = (String) keys[idx];
-
-                        DataCell cell = store.get(key);
-                        if (cell != null && cell.isExpired()){
-                            DataCell old = store.remove(key);
-                            if(old!=null){
-                                usedMemory -= key.length() + old.value.length();
-                            }
-                        }
-
-                        cleanerCursor++;
-                        scanned++;
-                    }
-
-                    Thread.sleep(2000);
-                } catch (Exception ignored) {}
-            }
-        });
-
-        cleanerThread.setDaemon(true);   // <<< IMPORTANT LINE
-        cleanerThread.start();
-    }
-
-
     public String process(String cmd) {
         String[] p = cmd.split(" ");
 
+        if (p[0].equalsIgnoreCase("DBSIZE")) {
+            return String.valueOf(store.size());
+        }
+        if (p[0].equalsIgnoreCase("PING")) {
+            return "PONG";
+        }
+        if (p[0].equalsIgnoreCase("KEYS")) {
+
+            List<String> keys = new ArrayList<>(store.keySet());
+
+            if (keys.isEmpty()) {
+                return "(empty)";
+            }
+
+            // If user typed only KEYS, return all
+            if (p.length == 1 || p[1].equals("*")) {
+                return String.join(" ", keys);
+            }
+
+            String pattern = p[1];
+
+            // prefix* match
+            if (pattern.endsWith("*")) {
+                String prefix = pattern.substring(0, pattern.length() - 1);
+
+                List<String> matched = new ArrayList<>();
+                for (String k : keys) {
+                    if (k.startsWith(prefix)) {
+                        matched.add(k);
+                    }
+                }
+
+                return matched.isEmpty() ? "(empty)" : String.join(" ", matched);
+            }
+
+            // exact match
+            for (String k : keys) {
+                if (k.equals(pattern)) {
+                    return k;
+                }
+            }
+
+            return "(empty)";
+        }
+        if (p[0].equalsIgnoreCase("SCAN")) {
+
+            int cursor = 0;
+            if (p.length >= 2) {
+                cursor = Integer.parseInt(p[1]);
+            }
+
+            List<String> keys = new ArrayList<>(store.keySet());
+
+            // ✅ MATCH support (SCAN cursor MATCH pattern)
+            if (p.length >= 4 && p[2].equalsIgnoreCase("MATCH")) {
+                String pattern = p[3];
+
+                if (pattern.endsWith("*")) {
+                    String prefix = pattern.substring(0, pattern.length() - 1);
+
+                    List<String> filtered = new ArrayList<>();
+                    for (String k : keys) {
+                        if (k.startsWith(prefix)) {
+                            filtered.add(k);
+                        }
+                    }
+
+                    keys = filtered;
+                } else {
+                    // exact match
+                    List<String> filtered = new ArrayList<>();
+                    for (String k : keys) {
+                        if (k.equals(pattern)) {
+                            filtered.add(k);
+                        }
+                    }
+
+                    keys = filtered;
+                }
+            }
+
+            int pageSize = 5;
+
+            if (keys.isEmpty()) {
+                return "cursor=0 keys=(empty)";
+            }
+
+            if (cursor >= keys.size()) {
+                return "cursor=0 keys=(empty)";
+            }
+
+            int end = Math.min(cursor + pageSize, keys.size());
+            List<String> chunk = keys.subList(cursor, end);
+
+            int nextCursor = (end >= keys.size()) ? 0 : end;
+
+            return "cursor=" + nextCursor + " keys=" + String.join(" ", chunk);
+        }
+        if (p[0].equalsIgnoreCase("STATS")) {
+            return "sets=" + totalSets +
+                    "\ngets=" + totalGets +
+                    "\ndels=" + totalDels;
+        }
+        if (p[0].equalsIgnoreCase("INFO")) {
+            return "keys=" + store.size() +
+                    "\nusedMemory=" + usedMemory +
+                    "\nmaxMemory=" + MAX_MEMORY +
+                    "\nsets=" + totalSets +
+                    "\ngets=" + totalGets +
+                    "\ndels=" + totalDels;
+        }
         if (p[0].equalsIgnoreCase("SET")) {
             long ttl = 0;
 
@@ -119,27 +193,30 @@ public class TVWengine {
             }
 
             set(p[1], p[2], ttl);
-
+            totalSets++;
             return "OK";
         }
 
         if (p[0].equalsIgnoreCase("GET")) {
             String v = get(p[1]);
+            totalGets++;
             return v == null ? "null" : v;
         }
 
         if (p[0].equalsIgnoreCase("DEL")) {
             boolean ok = delete(p[1]);
-
+            totalDels++;
             return ok ? "1" : "0";
         }
 
 
-        if (p[0].equalsIgnoreCase("SNAP")) {
+
+
+       /* if (p[0].equalsIgnoreCase("SNAP")) {
             SnapshotManager.saveSnapshot(this);
             AOFLogger.truncate();
             return "SNAPSHOT_SAVED";
-        }
+        }*/
         return "UNKNOWN COMMAND";
     }
 
@@ -157,9 +234,15 @@ public class TVWengine {
 
     public synchronized boolean deleteFromWAL(String key) {
         DataCell old = store.remove(key);
-        return old != null;
-    }
 
+        if (old != null) {
+            long sz = key.length() + old.value.length();
+            usedMemory -= sz;
+            return true;
+        }
+
+        return false;
+    }
 
     public Map<String, DataCell> getStore() {
         return store;

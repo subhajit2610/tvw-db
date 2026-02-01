@@ -33,7 +33,8 @@ public class AOFLogger {
     }
 
     // Replay WAL only AFTER snapshot offset
-    public static void replayFromOffset(long offset, TVWengine engine) {
+    // ✅ Replay WAL only AFTER snapshot offset (directly into engine)
+    public static void replayFromOffset(long offset, com.tvw.tvwcore.engine.TVWengine engine) {
 
         File walFile = new File(WAL_PATH);
         if (!walFile.exists()) return;
@@ -47,20 +48,62 @@ public class AOFLogger {
                 line = line.trim();
                 if (line.isEmpty()) continue;
 
-                // don't replay SNAP from WAL
+                // ignore SNAP in wal
                 if (line.equalsIgnoreCase("SNAP")) continue;
 
-                try {
-                    engine.process(line); // ✅ apply directly (no WAL re-write)
-                } catch (Exception e) {
-                    System.out.println("Skipping bad WAL line: " + line);
-                }
+                // ✅ parse the command and apply directly into engine
+                applyCommandToEngine(engine, line);
             }
 
         } catch (Exception e) {
             e.printStackTrace();
         }
     }
+
+    // ✅ Applies WAL command safely without re-logging
+    private static void applyCommandToEngine(com.tvw.tvwcore.engine.TVWengine engine, String cmd) {
+
+        String[] p = cmd.split(" ");
+
+        if (p.length == 0) return;
+
+        String op = p[0].toUpperCase();
+
+        // ✅ SET key value
+        if (op.equals("SET")) {
+            if (p.length < 3) return;
+
+            String key = p[1];
+            String value = p[2];
+
+            long ttlSeconds = 0;
+
+            // support: SET k 999 EX 3
+            if (p.length >= 5 && p[3].equalsIgnoreCase("EX")) {
+                ttlSeconds = Long.parseLong(p[4]);
+            }
+
+            engine.setInternal(key, value, ttlSeconds);
+            return;
+        }
+
+        // ✅ DEL key
+        if (op.equals("DEL")) {
+            if (p.length < 2) return;
+
+            String key = p[1];
+            engine.deleteFromWAL(key);
+            return;
+        }
+
+        // ✅ Ignore known read-only commands
+        if (op.equals("GET") || op.equals("PING") || op.equals("DBSIZE")) {
+            return;
+        }
+
+        // Unknown line → ignore silently
+    }
+
 
     public static void truncate() {
         try {
